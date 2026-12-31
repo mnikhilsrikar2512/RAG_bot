@@ -1,11 +1,11 @@
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 import os
 
+from rag import DB_PATH, get_embeddings
+
 DOCS_PATH = "docs"
-DB_PATH = "vector_db"
 
 def load_documents():
     docs = []
@@ -19,17 +19,12 @@ def build_index():
     documents = load_documents()
 
     splitter = RecursiveCharacterTextSplitter(
-    chunk_size=400,
-    chunk_overlap=120
-
-)
+        chunk_size=800,
+        chunk_overlap=150
+    )
     chunks = splitter.split_documents(documents)
 
-    embeddings = HuggingFaceEmbeddings(
-        model_name="sentence-transformers/all-MiniLM-L6-v2"
-    )
-
-    db = FAISS.from_documents(chunks, embeddings)
+    db = FAISS.from_documents(chunks, get_embeddings())
     db.save_local(DB_PATH)
 
     print(f"Indexed {len(chunks)} chunks from {len(documents)} pages.")
