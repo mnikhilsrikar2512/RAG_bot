@@ -125,8 +125,8 @@ with gr.Blocks(title="RAG Bot") as demo:
     gr.Markdown("# 📚 Ask your documents")
 
     if uses_claude():
-        gr.Markdown("Answers are written by Claude. Your question and the matching parts of your "
-                    "documents are sent to Anthropic for this.")
+        gr.Markdown("Answers are written by Claude. Your question, the recent conversation and the matching "
+                    "parts of your documents are sent to Anthropic for this.")
     plan_text = gr.Markdown()
 
     with gr.Row():
