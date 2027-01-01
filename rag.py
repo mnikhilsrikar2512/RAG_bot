@@ -13,10 +13,12 @@ FOLLOWUPS = {
     "tell me more", "expand", "continue",
 }
 
+NOT_FOUND = "I could not find this in the provided documents."
+
 PROMPT = """You are an educational assistant.
 Answer strictly from the provided context.
 If the answer is not in the context, say:
-"I could not find this in the provided documents."
+"{not_found}"
 
 Use a clear, conversational tone and end with a clear conclusion.
 
@@ -37,13 +39,14 @@ def get_embeddings():
     )
 
 
-@lru_cache
-def get_retriever():
+# shortcut: every index in use stays in memory, move to a vector database past a few hundred users
+@lru_cache(maxsize=None)
+def get_db(home="."):
+    path = os.path.join(home, DB_PATH)
+    if not os.path.exists(os.path.join(path, "index.faiss")):
+        return None
     # The index is a pickle: only load one that ingest.py built on this machine.
-    db = FAISS.load_local(
-        DB_PATH, get_embeddings(), allow_dangerous_deserialization=True
-    )
-    return db.as_retriever(search_kwargs={"k": 4})
+    return FAISS.load_local(path, get_embeddings(), allow_dangerous_deserialization=True)
 
 
 @lru_cache
@@ -60,9 +63,26 @@ def resolve_question(message, past_questions):
     return message
 
 
-def answer(message, past_questions=()):
+def list_sources(docs):
+    """One line naming each file and its pages, such as "notes.pdf (pages 3, 7)"."""
+    pages = {}
+    for d in docs:
+        pages.setdefault(d.metadata["source"], set()).add(d.metadata["page"])
+    return "Sources: " + "; ".join(
+        f"{name} ({'page' if len(p) == 1 else 'pages'} {', '.join(map(str, sorted(p)))})"
+        for name, p in pages.items()
+    )
+
+
+def answer(message, past_questions=(), home="."):
+    db = get_db(home)
+    if db is None or not db.index.ntotal:
+        return "There are no documents yet. Add a PDF first."
     question = resolve_question(message, past_questions)
-    docs = get_retriever().invoke(question)
+    docs = db.similarity_search(question, k=4)
     context = "\n\n".join(d.page_content for d in docs)
-    prompt = PROMPT.format(context=context, question=question)
-    return get_llm().invoke(prompt).content.strip()
+    prompt = PROMPT.format(not_found=NOT_FOUND, context=context, question=question)
+    reply = get_llm().invoke(prompt).content.strip()
+    if NOT_FOUND in reply:
+        return reply
+    return f"{reply}\n\n{list_sources(docs)}"

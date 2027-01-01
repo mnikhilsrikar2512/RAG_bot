@@ -6,3 +6,6 @@ vector_db/
 .env
 .gradio/
 .pytest_cache/
+data/
+users.json
+users.json.tmp

@@ -1,5 +1,10 @@
 from types import SimpleNamespace
 
+import pytest
+from langchain_core.embeddings import DeterministicFakeEmbedding
+
+import accounts
+import ingest
 import rag
 from gradio_rag import text_of
 
@@ -14,16 +19,103 @@ def test_followup_without_history_and_normal_question_are_unchanged():
     assert rag.resolve_question("What is AI?", ["What is a heap?"]) == "What is AI?"
 
 
-def test_answer_sends_whole_chunks_to_the_model(monkeypatch):
-    chunk = "x" * 790 + "THE END"
-    prompts = []
-    retriever = SimpleNamespace(invoke=lambda q: [SimpleNamespace(page_content=chunk)])
-    llm = SimpleNamespace(invoke=lambda p: prompts.append(p) or SimpleNamespace(content=" ok "))
-    monkeypatch.setattr(rag, "get_retriever", lambda: retriever)
-    monkeypatch.setattr(rag, "get_llm", lambda: llm)
+def write_pdf(path, *pages):
+    """Writes a small PDF with one line of text on each page."""
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, text in enumerate(pages):
+        stream = f"BT /F1 12 Tf 50 700 Td ({text}) Tj ET" if text else ""
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                       f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    data, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f"{number} 0 obj\n{body}\nendobj\n".encode()
+    start = len(data)
+    data += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    data += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    data += f"trailer << /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF".encode()
+    path.write_bytes(data)
+    return str(path)
 
-    assert rag.answer("What is AI?") == "ok"
-    assert chunk in prompts[0]
+
+@pytest.fixture
+def prompts(tmp_path, monkeypatch):
+    """A temporary project folder with fake models. Returns the prompts sent to the LLM."""
+    monkeypatch.chdir(tmp_path)
+    sent = []
+    llm = SimpleNamespace(invoke=lambda p: sent.append(p) or SimpleNamespace(content=" ok "))
+    embeddings = DeterministicFakeEmbedding(size=8)
+    monkeypatch.setattr(rag, "get_llm", lambda: llm)
+    monkeypatch.setattr(rag, "get_embeddings", lambda: embeddings)
+    monkeypatch.setattr(ingest, "get_embeddings", lambda: embeddings)
+    rag.get_db.cache_clear()
+    yield sent
+    rag.get_db.cache_clear()
+
+
+def test_answer_uses_the_document_and_names_its_pages(prompts, tmp_path):
+    ingest.add_document(write_pdf(tmp_path / "notes.pdf", "Heaps are trees", "Graphs have edges"))
+    assert rag.answer("What is a heap?") == "ok\n\nSources: notes.pdf (pages 1, 2)"
+    assert "Heaps are trees" in prompts[0]
+
+
+def test_users_only_see_their_own_documents(prompts, tmp_path):
+    ana, ben = accounts.home_for("ana"), accounts.home_for("ben")
+    ingest.add_document(write_pdf(tmp_path / "ana.pdf", "Salary of Ana"), ana)
+    assert "no documents yet" in rag.answer("salary", home=ben)
+    ingest.add_document(write_pdf(tmp_path / "ben.pdf", "Recipe of Ben"), ben)
+    rag.answer("salary", home=ben)
+    assert len(prompts) == 1 and "Salary" not in prompts[0]
+    assert ingest.list_documents(ben) == ["ben.pdf"]
+    with pytest.raises(ValueError):
+        ingest.remove_document("../../ana/docs/ana.pdf", ben)
+
+
+def test_replacing_and_removing_a_document_forgets_its_text(prompts, tmp_path):
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Old text"))
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "New text"))
+    rag.answer("text?")
+    assert "New text" in prompts[0] and "Old text" not in prompts[0]
+    ingest.remove_document("a.pdf")
+    assert "no documents yet" in rag.answer("text?")
+    assert ingest.list_documents() == []
+
+
+def test_unreadable_files_are_refused_and_not_kept(prompts, tmp_path):
+    (tmp_path / "broken.pdf").write_bytes(b"not a pdf")
+    (tmp_path / "notes.txt").write_text("hello")
+    for path in (tmp_path / "broken.pdf", tmp_path / "notes.txt", write_pdf(tmp_path / "scan.pdf", "")):
+        with pytest.raises(ValueError):
+            ingest.add_document(str(path))
+    assert ingest.list_documents() == []
+
+
+def test_build_index_skips_bad_files(prompts, tmp_path):
+    (tmp_path / "docs").mkdir()
+    write_pdf(tmp_path / "docs" / "good.pdf", "Good text")
+    (tmp_path / "docs" / "bad.pdf").write_bytes(b"not a pdf")
+    ingest.build_index()
+    assert rag.answer("text?").endswith("Sources: good.pdf (page 1)")
+
+
+def test_login(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    accounts.add_user("ana", "a long password")
+    assert accounts.check("ana", "a long password")
+    assert not accounts.check("ana", "wrong password")
+    assert not accounts.check("nobody", "a long password")
+    assert "a long password" not in (tmp_path / "users.json").read_text()
+    for name, password in (("../ana", "a long password"), ("Ana", "a long password"), ("ben", "short")):
+        with pytest.raises(ValueError):
+            accounts.add_user(name, password)
+    accounts.remove_user("ana")
+    assert not accounts.check("ana", "a long password")
 
 
 def test_text_of_reads_gradio_blocks_and_strings():

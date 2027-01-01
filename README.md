@@ -1,6 +1,6 @@
 # RAG Bot
 
-A chatbot that answers questions from your own PDFs. It finds the most relevant passages with semantic search, then a local LLM writes the answer from them. Everything runs on your machine, with no API keys.
+A chatbot that answers questions from your own PDFs and names the pages it used. It finds the most relevant passages with semantic search, then a local LLM writes the answer from them. Everything runs on your machine, with no API keys.
 
 This repo also replaces [Educational_RAG](https://github.com/mnikhilsrikar2512/Educational_RAG), which used the same PDFs and indexing code.
 
@@ -28,7 +28,7 @@ ollama pull mistral
 python ingest.py
 ```
 
-Run `python ingest.py` again whenever you change the files in `docs/`.
+You can add and remove PDFs in the web chat. If you change the files in `docs/` yourself, run `python ingest.py` again. Also run it once after updating from a version that did not show page numbers.
 
 ## Run
 
@@ -43,6 +43,17 @@ To use another Ollama model, such as the smaller `phi3:mini`, pull it and set `O
 ollama pull phi3:mini
 OLLAMA_MODEL=phi3:mini python gradio_rag.py
 ```
+
+## Logins
+
+Without logins, the app is for one person on their own computer. To give each customer a private set of documents, add a login for each one and restart the app:
+
+```bash
+python accounts.py add ana      # asks for a password, run again to change it
+python accounts.py remove ana
+```
+
+Each user's PDFs and index are kept in `data/NAME/`. Rebuild one user's index with `python ingest.py NAME`. Put the app behind HTTPS before opening it to the internet, and never do that without logins.
 
 ## Tests
 
