@@ -1,26 +1,20 @@
 import json
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from langchain_core.embeddings import DeterministicFakeEmbedding
 
 import accounts
 import gradio_rag
 import ingest
 import rag
+import share
 from gradio_rag import text_of
-
-
-def test_followup_uses_last_real_question():
-    past = ["What is a heap?", "elaborate"]
-    assert rag.resolve_question("Tell me more", past) == "Explain in more detail: What is a heap?"
-
-
-def test_followup_without_history_and_normal_question_are_unchanged():
-    assert rag.resolve_question("elaborate", []) == "elaborate"
-    assert rag.resolve_question("What is AI?", ["What is a heap?"]) == "What is AI?"
 
 
 def write_pdf(path, *pages):
@@ -53,7 +47,7 @@ def prompts(tmp_path, monkeypatch):
     """A temporary project folder with fake models. Returns the prompts sent to the LLM."""
     monkeypatch.chdir(tmp_path)
     sent = []
-    llm = SimpleNamespace(invoke=lambda p: sent.append(p) or SimpleNamespace(content=" ok "))
+    llm = SimpleNamespace(stream=lambda p: sent.append(p) or iter([SimpleNamespace(content=" o"), SimpleNamespace(content="k ")]))
     embeddings = DeterministicFakeEmbedding(size=8)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(rag, "get_llm", lambda: llm)
@@ -94,8 +88,9 @@ def test_replacing_and_removing_a_document_forgets_its_text(prompts, tmp_path):
 
 def test_unreadable_files_are_refused_and_not_kept(prompts, tmp_path):
     (tmp_path / "broken.pdf").write_bytes(b"not a pdf")
-    (tmp_path / "notes.txt").write_text("hello")
-    for path in (tmp_path / "broken.pdf", tmp_path / "notes.txt", write_pdf(tmp_path / "scan.pdf", "")):
+    (tmp_path / "notes.exe").write_text("hello")
+    (tmp_path / "broken.docx").write_bytes(b"not a zip")
+    for path in (tmp_path / "broken.pdf", tmp_path / "notes.exe", tmp_path / "broken.docx", write_pdf(tmp_path / "scan.pdf", "")):
         with pytest.raises(ValueError):
             ingest.add_document(str(path))
     assert ingest.list_documents() == []
@@ -129,6 +124,11 @@ def test_text_of_reads_gradio_blocks_and_strings():
     assert text_of("hello") == "hello"
 
 
+def ask(history, request):
+    """Runs the chat to the end, as Gradio does."""
+    return list(gradio_rag.chat("text?", history, request))[-1]
+
+
 @pytest.fixture
 def ana(prompts, monkeypatch):
     """A customer on a tiny free plan, as the web chat sees them."""
@@ -144,23 +144,23 @@ def test_question_limit_stops_the_llm_until_the_plan_or_month_changes(ana, promp
     ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"), accounts.home_for("ana"))
     history = []
     for _ in range(3):
-        history, box = gradio_rag.chat("text?", history, ana)
+        history, box = ask(history, ana)
     assert len(prompts) == 2 and len(history) == 4
     assert box == "text?"  # the refused question is not lost
     accounts.set_plan("ana", "pro")
-    gradio_rag.chat("text?", [], ana)
+    ask([], ana)
     assert len(prompts) == 3
     accounts.set_plan("ana", "free")
     monkeypatch.setattr(accounts.time, "strftime", lambda f: "2099-01")
-    gradio_rag.chat("text?", [], ana)
+    ask([], ana)
     assert len(prompts) == 4
 
 
 def test_failed_answer_is_not_charged(ana, monkeypatch):
     def fail(*args):
         raise ConnectionError
-    monkeypatch.setattr(gradio_rag, "answer", fail)
-    assert gradio_rag.chat("text?", [], ana) == ([], "text?")
+    monkeypatch.setattr(gradio_rag, "stream_answer", fail)
+    assert ask([], ana) == ([], "text?")
     assert accounts.questions_used("ana") == 0
 
 
@@ -191,7 +191,7 @@ def test_guessing_locks_the_login_for_a_while(ana, monkeypatch):
 
 
 def test_without_logins_nothing_is_limited(prompts):
-    gradio_rag.chat("text?", [], SimpleNamespace(username=None))
+    ask([], SimpleNamespace(username=None))
     assert accounts.plan_of(None) is None
 
 
@@ -209,11 +209,23 @@ def test_api_key_switches_to_claude(prompts, tmp_path, monkeypatch, model, has_f
     class FakeClaude(BaseHTTPRequestHandler):
         def do_POST(self):
             sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": model,
-                               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
-                               **replies.pop(0)}).encode()
+            reply = replies.pop(0)
+            events = [{"type": "message_start", "message": {
+                "id": "m", "type": "message", "role": "assistant", "model": model, "content": [],
+                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}}]
+            for i, block in enumerate(reply["content"]):
+                text = block.get("text", "")
+                events.append({"type": "content_block_start", "index": i,
+                               "content_block": {**block, "text": ""} if text else block})
+                for part in (text[:4], text[4:]) if text else ():
+                    events.append({"type": "content_block_delta", "index": i,
+                                   "delta": {"type": "text_delta", "text": part}})
+                events.append({"type": "content_block_stop", "index": i})
+            events += [{"type": "message_delta", "delta": {"stop_reason": reply["stop_reason"], "stop_sequence": None},
+                        "usage": {"output_tokens": 1}}, {"type": "message_stop"}]
+            body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -229,7 +241,8 @@ def test_api_key_switches_to_claude(prompts, tmp_path, monkeypatch, model, has_f
     rag.get_claude.cache_clear()
     try:
         ingest.add_document(write_pdf(tmp_path / "a.pdf", "Heaps are trees"))
-        assert rag.answer("heap?") == "From Claude\n\nSources: a.pdf (page 1)"
+        assert list(rag.stream_answer("heap?")) == [
+            "From", "From Claude", "From Claude", "From Claude\n\nSources: a.pdf (page 1)"]
         assert rag.answer("heap?") == rag.DECLINED
         with pytest.raises(RuntimeError):
             rag.answer("heap?")
@@ -240,3 +253,76 @@ def test_api_key_switches_to_claude(prompts, tmp_path, monkeypatch, model, has_f
     assert prompts == []  # the local model was not used
     assert sent[0]["model"] == model and "Heaps are trees" in sent[0]["messages"][0]["content"]
     assert ("fallbacks" in sent[0]) == has_fallback
+
+
+def test_word_and_text_files(prompts, tmp_path):
+    with zipfile.ZipFile(tmp_path / "offer.docx", "w") as z:
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+                   'wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Returns take </w:t></w:r><w:r>'
+                   '<w:t>30 days</w:t></w:r></w:p></w:body></w:document>')
+    (tmp_path / "old.txt").write_bytes("Café opens at 9".encode("cp1252"))
+    ingest.add_document(str(tmp_path / "offer.docx"))
+    ingest.add_document(str(tmp_path / "old.txt"))
+    reply = rag.answer("When?")
+    assert "Returns take 30 days" in prompts[0] and "Café opens at 9" in prompts[0]
+    assert sorted(reply.split("Sources: ")[1].split("; ")) == ["offer.docx", "old.txt"]
+
+
+def test_follow_up_sends_the_conversation_and_searches_with_it(prompts, tmp_path, monkeypatch):
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"))
+    searches = []
+    search = rag.FAISS.similarity_search
+    monkeypatch.setattr(rag.FAISS, "similarity_search",
+                        lambda self, q, k: searches.append(q) or search(self, q, k=k))
+    rag.answer("How much is it?", [{"role": "user", "content": "Tell me about the gold plan"},
+                                   {"role": "assistant", "content": "It is the top plan.\n\nSources: a.pdf"}])
+    assert searches == ["How much is it?", "Tell me about the gold plan\nHow much is it?"]
+    assert "assistant: It is the top plan.\n" in prompts[0]
+    assert prompts[0].count("a.pdf") == 0
+
+
+def test_questions_without_an_answer_are_listed(prompts, tmp_path, monkeypatch):
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"))
+    monkeypatch.setattr(rag, "generate", lambda prompt: iter([rag.NOT_FOUND]))
+    rag.answer("Do you deliver?")
+    assert rag.answer("Do you open on Sunday?") == rag.NOT_FOUND
+    assert [u["question"] for u in rag.list_unanswered()] == ["Do you open on Sunday?", "Do you deliver?"]
+
+
+@pytest.fixture
+def visitor(ana, tmp_path, monkeypatch):
+    """A visitor without a login, and the secret address of Ana's page."""
+    monkeypatch.setattr(share, "_visits", {})
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text of Ana"), accounts.home_for("ana"))
+    app = FastAPI()
+    app.include_router(share.router)
+    return TestClient(app), "/share/" + accounts.set_share("ana", True)
+
+
+def test_public_page_answers_from_its_owners_documents_and_plan(visitor, prompts):
+    client, url = visitor
+    assert "<form" in client.get(url).text
+    for _ in range(2):
+        assert client.post(url + "/ask", json={"question": "hi"}).json()["answer"].startswith("ok")
+    assert "Text of Ana" in prompts[0] and accounts.questions_used("ana") == 2
+    assert client.post(url + "/ask", json={"question": "hi"}).status_code == 503
+    assert len(prompts) == 2
+
+
+def test_public_page_closes_when_turned_off_or_replaced(visitor):
+    client, url = visitor
+    new = "/share/" + accounts.set_share("ana", True)
+    assert client.get(url).status_code == 404 and client.get(new).status_code == 200
+    accounts.set_share("ana", False)
+    for path in (new, "/share/None", "/share/ana"):
+        assert client.get(path).status_code == 404
+        assert client.post(path + "/ask", json={"question": "hi"}).status_code == 404
+
+
+def test_public_page_limits_each_visitor(visitor, monkeypatch):
+    client, url = visitor
+    monkeypatch.setattr(share, "MAX_PER_HOUR", 1)
+    assert client.post(url + "/ask", json={"question": "hi"}).status_code == 200
+    assert client.post(url + "/ask", json={"question": "hi"}).status_code == 429
+    assert accounts.questions_used("ana") == 1
+    assert client.post(url + "/ask", json={"question": "x" * 2001}).status_code == 422

@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from threading import Lock
@@ -74,6 +75,22 @@ def change_password(name, old, new):
     if not check(name, old):
         raise ValueError("The current password is not right.")
     add_user(name, new)
+
+
+def set_share(name, on):
+    """Turns the public chat page on with a new secret address, or off."""
+    with _lock:
+        users = load_users()
+        users[name]["share"] = secrets.token_urlsafe(16) if on else None
+        save_users(users)
+        return users[name]["share"]
+
+
+def find_share(token):
+    """Returns the user whose public chat page this is, or None."""
+    for name, user in load_users().items():
+        if user.get("share") and hmac.compare_digest(user["share"].encode(), token.encode()):
+            return name
 
 
 def remove_user(name):

@@ -2,15 +2,16 @@ from rag import answer
 
 
 def main():
-    past = []
+    history = []
     while True:
         query = input("\nAsk: ").strip()
         if query.lower() in {"exit", "quit"}:
             break
         if not query:
             continue
-        print("\nAnswer:\n", answer(query, past))
-        past.append(query)
+        reply = answer(query, history)
+        print("\nAnswer:\n", reply)
+        history += [{"role": "user", "content": query}, {"role": "assistant", "content": reply}]
 
 
 if __name__ == "__main__":

@@ -1,16 +1,22 @@
 import os
 import shutil
 import sys
+import zipfile
 from threading import Lock
+from xml.etree import ElementTree
 
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import FAISS
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from accounts import home_for
 from rag import DB_PATH, get_db, get_embeddings
 
 DOCS_PATH = "docs"
+FILE_TYPES = (".pdf", ".docx", ".txt", ".md", ".csv")
+MAX_DOCX_TEXT = 50_000_000
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 _write_lock = Lock()
 
@@ -19,13 +25,35 @@ def list_documents(home="."):
     folder = os.path.join(home, DOCS_PATH)
     if not os.path.isdir(folder):
         return []
-    return sorted(f for f in os.listdir(folder) if f.lower().endswith(".pdf"))
+    return sorted(f for f in os.listdir(folder) if f.lower().endswith(FILE_TYPES))
+
+
+def read_docx(path):
+    with zipfile.ZipFile(path) as z:
+        # A small file can unpack to a huge one
+        if z.getinfo("word/document.xml").file_size > MAX_DOCX_TEXT:
+            raise ValueError("too large")
+        root = ElementTree.fromstring(z.read("word/document.xml"))
+    return "\n".join("".join(t.text or "" for t in p.iter(f"{WORD}t")) for p in root.iter(f"{WORD}p"))
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")  # older Windows files
 
 
 def read_chunks(path, name):
-    """Splits a PDF into chunks that remember their file name and page."""
+    """Splits a file into chunks that remember its name and, for a PDF, their page."""
+    kind = os.path.splitext(name)[1].lower()
     try:
-        pages = PyPDFLoader(path).load()
+        if kind == ".pdf":
+            pages = PyPDFLoader(path).load()
+        else:
+            pages = [Document(page_content=read_docx(path) if kind == ".docx" else read_text(path))]
     except Exception as e:
         raise ValueError(f"{name} could not be read. It may be damaged or password protected.") from e
     chunks = RecursiveCharacterTextSplitter(
@@ -35,7 +63,8 @@ def read_chunks(path, name):
     if not chunks:
         raise ValueError(f"{name} has no text. Scanned pages need text recognition (OCR) first.")
     for chunk in chunks:
-        chunk.metadata = {"source": name, "page": chunk.metadata["page"] + 1}
+        page = chunk.metadata.get("page")
+        chunk.metadata = {"source": name, "page": None if page is None else page + 1}
     return chunks
 
 
@@ -68,10 +97,10 @@ def check_room(name, home, max_documents):
 
 
 def add_document(path, home=".", max_documents=None):
-    """Adds one PDF to the index, replacing an earlier one with the same name."""
+    """Adds one file to the index, replacing an earlier one with the same name."""
     name = os.path.basename(path)
-    if not name.lower().endswith(".pdf"):
-        raise ValueError(f"{name} is not a PDF.")
+    if not name.lower().endswith(FILE_TYPES):
+        raise ValueError(f"{name} cannot be read. Use one of these: {', '.join(FILE_TYPES)}.")
     check_room(name, home, max_documents)  # before the slow part
     vectors, metadatas = embed(read_chunks(path, name))
     with _write_lock:
@@ -100,7 +129,7 @@ def remove_document(name, home="."):
 
 
 def build_index(home="."):
-    """Rebuilds the index from every PDF in the docs folder."""
+    """Rebuilds the index from every file in the docs folder."""
     chunks = []
     for name in list_documents(home):
         try:
@@ -110,7 +139,7 @@ def build_index(home="."):
     if not chunks:
         shutil.rmtree(os.path.join(home, DB_PATH), ignore_errors=True)
         get_db.cache_clear()
-        print(f"No readable PDFs in {os.path.join(home, DOCS_PATH)}.")
+        print(f"No readable files in {os.path.join(home, DOCS_PATH)}.")
         return
     vectors, metadatas = embed(chunks)
     with _write_lock:
