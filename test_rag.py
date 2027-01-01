@@ -4,6 +4,7 @@ import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding
 
 import accounts
+import gradio_rag
 import ingest
 import rag
 from gradio_rag import text_of
@@ -106,6 +107,7 @@ def test_build_index_skips_bad_files(prompts, tmp_path):
 
 def test_login(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(accounts, "_failures", {})
     accounts.add_user("ana", "a long password")
     assert accounts.check("ana", "a long password")
     assert not accounts.check("ana", "wrong password")
@@ -121,3 +123,69 @@ def test_login(tmp_path, monkeypatch):
 def test_text_of_reads_gradio_blocks_and_strings():
     assert text_of([{"type": "text", "text": "hello"}]) == "hello"
     assert text_of("hello") == "hello"
+
+
+@pytest.fixture
+def ana(prompts, monkeypatch):
+    """A customer on a tiny free plan, as the web chat sees them."""
+    monkeypatch.setattr(accounts, "PLANS", {"free": {"questions": 2, "documents": 1},
+                                            "pro": {"questions": 9, "documents": 9}})
+    monkeypatch.setattr(accounts, "_failures", {})
+    monkeypatch.setattr(gradio_rag.gr, "Warning", lambda text: None)
+    accounts.add_user("ana", "a long password")
+    return SimpleNamespace(username="ana")
+
+
+def test_question_limit_stops_the_llm_until_the_plan_or_month_changes(ana, prompts, tmp_path, monkeypatch):
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"), accounts.home_for("ana"))
+    history = []
+    for _ in range(3):
+        history, box = gradio_rag.chat("text?", history, ana)
+    assert len(prompts) == 2 and len(history) == 4
+    assert box == "text?"  # the refused question is not lost
+    accounts.set_plan("ana", "pro")
+    gradio_rag.chat("text?", [], ana)
+    assert len(prompts) == 3
+    accounts.set_plan("ana", "free")
+    monkeypatch.setattr(accounts.time, "strftime", lambda f: "2099-01")
+    gradio_rag.chat("text?", [], ana)
+    assert len(prompts) == 4
+
+
+def test_failed_answer_is_not_charged(ana, monkeypatch):
+    def fail(*args):
+        raise ConnectionError
+    monkeypatch.setattr(gradio_rag, "answer", fail)
+    assert gradio_rag.chat("text?", [], ana) == ([], "text?")
+    assert accounts.questions_used("ana") == 0
+
+
+def test_document_limit_allows_replacing_but_not_adding(ana, tmp_path):
+    home = accounts.home_for("ana")
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"), home, 1)
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Newer text"), home, 1)
+    with pytest.raises(ValueError, match="allows 1"):
+        ingest.add_document(write_pdf(tmp_path / "b.pdf", "Text"), home, 1)
+
+
+def test_changing_the_password_keeps_the_plan(ana):
+    accounts.set_plan("ana", "pro")
+    with pytest.raises(ValueError):
+        accounts.change_password("ana", "wrong password", "another long one")
+    accounts.change_password("ana", "a long password", "another long one")
+    assert accounts.check("ana", "another long one") and not accounts.check("ana", "a long password")
+    assert accounts.plan_of("ana")[0] == "pro"
+
+
+def test_guessing_locks_the_login_for_a_while(ana, monkeypatch):
+    for _ in range(accounts.MAX_FAILURES):
+        assert not accounts.check("ana", "wrong password")
+    assert not accounts.check("ana", "a long password")
+    later = accounts.time.time() + accounts.LOCK_SECONDS + 1
+    monkeypatch.setattr(accounts.time, "time", lambda: later)
+    assert accounts.check("ana", "a long password")
+
+
+def test_without_logins_nothing_is_limited(prompts):
+    gradio_rag.chat("text?", [], SimpleNamespace(username=None))
+    assert accounts.plan_of(None) is None

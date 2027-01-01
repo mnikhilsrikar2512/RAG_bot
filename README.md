@@ -46,14 +46,17 @@ OLLAMA_MODEL=phi3:mini python gradio_rag.py
 
 ## Logins
 
-Without logins, the app is for one person on their own computer. To give each customer a private set of documents, add a login for each one and restart the app:
+Without logins, the app is for one person on their own computer. To give each customer a private set of documents, add a login for each one. Restart the app after adding the first one:
 
 ```bash
-python accounts.py add ana      # asks for a password, run again to change it
+python accounts.py add ana        # asks for a password, run again to reset it
+python accounts.py plan ana pro   # new users start on the free plan
 python accounts.py remove ana
 ```
 
 Each user's PDFs and index are kept in `data/NAME/`. Rebuild one user's index with `python ingest.py NAME`. Put the app behind HTTPS before opening it to the internet, and never do that without logins.
+
+Each plan limits questions per month and the number of documents. Set the plans in `PLANS` in `accounts.py`. Customers see what they have left and can change their password in the web chat. After 10 wrong passwords in 15 minutes, a login is refused until those 15 minutes have passed, even with the right password.
 
 ## Tests
 

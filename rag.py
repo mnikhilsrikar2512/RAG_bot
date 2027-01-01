@@ -15,12 +15,12 @@ FOLLOWUPS = {
 
 NOT_FOUND = "I could not find this in the provided documents."
 
-PROMPT = """You are an educational assistant.
+PROMPT = """You answer questions about the user's documents.
 Answer strictly from the provided context.
 If the answer is not in the context, say:
 "{not_found}"
 
-Use a clear, conversational tone and end with a clear conclusion.
+Be clear and concise.
 
 Context:
 {context}

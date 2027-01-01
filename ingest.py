@@ -61,13 +61,21 @@ def forget(db, name):
         db.delete(ids)
 
 
-def add_document(path, home="."):
+def check_room(name, home, max_documents):
+    names = list_documents(home)
+    if max_documents is not None and name not in names and len(names) >= max_documents:
+        raise ValueError(f"Your plan allows {max_documents} documents. Remove one before adding {name}.")
+
+
+def add_document(path, home=".", max_documents=None):
     """Adds one PDF to the index, replacing an earlier one with the same name."""
     name = os.path.basename(path)
     if not name.lower().endswith(".pdf"):
         raise ValueError(f"{name} is not a PDF.")
+    check_room(name, home, max_documents)  # before the slow part
     vectors, metadatas = embed(read_chunks(path, name))
     with _write_lock:
+        check_room(name, home, max_documents)  # another upload may have finished meanwhile
         db = open_for_change(home)
         if db:
             forget(db, name)
