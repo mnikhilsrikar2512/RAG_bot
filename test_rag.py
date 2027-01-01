@@ -283,7 +283,7 @@ def test_follow_up_sends_the_conversation_and_searches_with_it(prompts, tmp_path
 
 def test_questions_without_an_answer_are_listed(prompts, tmp_path, monkeypatch):
     ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"))
-    monkeypatch.setattr(rag, "generate", lambda prompt: iter([rag.NOT_FOUND]))
+    monkeypatch.setattr(rag, "generate", lambda prompt: iter([rag.NO_ANSWER]))
     rag.answer("Do you deliver?")
     assert rag.answer("Do you open on Sunday?") == rag.NOT_FOUND
     assert [u["question"] for u in rag.list_unanswered()] == ["Do you open on Sunday?", "Do you deliver?"]
@@ -326,3 +326,13 @@ def test_public_page_limits_each_visitor(visitor, monkeypatch):
     assert client.post(url + "/ask", json={"question": "hi"}).status_code == 429
     assert accounts.questions_used("ana") == 1
     assert client.post(url + "/ask", json={"question": "x" * 2001}).status_code == 422
+
+
+def test_missing_answer_is_noticed_in_any_language(prompts, tmp_path, monkeypatch):
+    ingest.add_document(write_pdf(tmp_path / "a.pdf", "Text"))
+    hindi = "यह जानकारी दस्तावेज़ों में नहीं मिली।"
+    monkeypatch.setattr(rag, "generate", lambda p: iter(["[NO", "[NO ANSWER]", f"[NO ANSWER] {hindi}"]))
+    assert list(rag.stream_answer("क्या आप डिलीवरी करते हैं?")) == [hindi]
+    assert rag.list_unanswered()[0]["question"] == "क्या आप डिलीवरी करते हैं?"
+    monkeypatch.setattr(rag, "generate", lambda p: iter(["[NO ANSWER]"]))
+    assert rag.answer("?") == rag.NOT_FOUND

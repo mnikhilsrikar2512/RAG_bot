@@ -5,7 +5,7 @@ import zipfile
 from threading import Lock
 from xml.etree import ElementTree
 
-from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.document_loaders import PyPDFium2Loader
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -51,7 +51,7 @@ def read_chunks(path, name):
     kind = os.path.splitext(name)[1].lower()
     try:
         if kind == ".pdf":
-            pages = PyPDFLoader(path).load()
+            pages = PyPDFium2Loader(path).load()
         else:
             pages = [Document(page_content=read_docx(path) if kind == ".docx" else read_text(path))]
     except Exception as e:

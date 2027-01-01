@@ -8,9 +8,12 @@ A chatbot that answers questions from your own documents and names the files and
 - **Shows its sources:** every answer ends with the files and PDF pages that were searched
 - **Real conversations:** answers appear as they are written, and follow-up questions use the conversation so far
 - **Your choice of AI:** a local model through Ollama, or Claude through an API key
+- **Many languages:** ask in Hindi, Hinglish, Telugu, Tamil, English and more, whatever language the documents are in
 - **Logins and plans:** private documents for each customer, with monthly question and document limits
 - **Chat page for a website:** customers put the chat on their own site with one line of code
 - **Unanswered questions:** a list of what the documents could not answer, so you know what to add
+
+Good answers in Indian languages need Claude or a strong local model. Small local models often reply in English. PDFs in Indian scripts can come out with extra spaces inside words, so add a Word or text version when you have one.
 
 Scanned PDFs need text recognition (OCR) first, and password-protected files are refused.
 
@@ -29,7 +32,7 @@ python ingest.py              # reads the files in docs/
 python gradio_rag.py          # web chat at http://127.0.0.1:7860
 ```
 
-`python cli.py` is the same chat in the terminal. If you change the files in `docs/` yourself, or update from a version that did not show page numbers, run `python ingest.py` again.
+`python cli.py` is the same chat in the terminal. If you change the files in `docs/` yourself, or update from a version with an older index, run `python ingest.py` again.
 
 ## Put it on a server
 
@@ -93,7 +96,7 @@ A logged-in customer opens "Chat page for your website" to get a secret address 
 3. `gradio_rag.py` is the web chat, `cli.py` the terminal chat, and `share.py` the page for visitors.
 4. `accounts.py` keeps logins, plans and usage in `data/`.
 
-Built with Python, LangChain, FAISS, `all-MiniLM-L6-v2` embeddings, Ollama or Claude, Gradio, FastAPI, Docker and Caddy.
+Built with Python, LangChain, FAISS, `multilingual-e5-small` embeddings, Ollama or Claude, Gradio, FastAPI, Docker and Caddy.
 
 ## Tests
 

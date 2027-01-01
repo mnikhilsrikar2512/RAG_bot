@@ -8,21 +8,17 @@ from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_ollama import ChatOllama
 
-DB_PATH = "vector_db"
+EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+DB_PATH = "vector_db_e5"  # rename when the model changes, because old indexes do not fit a new model
 MODEL = os.getenv("OLLAMA_MODEL", "mistral")
 ANSWER_MODEL = os.getenv("ANSWER_MODEL", "claude-opus-5-6")
 
 NOT_FOUND = "I could not find this in the provided documents."
+NO_ANSWER = "[NO ANSWER]"  # the model starts with this, so a missing answer is noticed in any language
 SOURCES = "Sources: "
 DECLINED = "This question could not be answered. Please try asking it another way."
 
 PROMPT = """You answer questions about the user's documents.
-Answer strictly from the provided context.
-If the answer is not in the context, say:
-"{not_found}"
-Use the conversation only to understand what the question refers to.
-
-Be clear and concise.
 
 Context:
 {context}
@@ -33,14 +29,23 @@ Conversation so far:
 Question:
 {question}
 
+Rules:
+- Use only the context. Use the conversation only to understand what the question refers to.
+- Be clear and concise.
+- Write in the same language and alphabet as the question, even if the context is in another language. A Hindi question in English letters gets a Hindi answer in English letters.
+- Only if the context does not answer the question, write {no_answer} and then say so in one short sentence.
+
 Answer:
 """
 
 
 @lru_cache
 def get_embeddings():
+    # This model was trained with these words in front of each text
     return HuggingFaceEmbeddings(
-        model_name="sentence-transformers/all-MiniLM-L6-v2"
+        model_name=EMBEDDING_MODEL,
+        encode_kwargs={"prompt": "passage: ", "normalize_embeddings": True},
+        query_encode_kwargs={"prompt": "query: ", "normalize_embeddings": True},
     )
 
 
@@ -154,16 +159,18 @@ def stream_answer(question, history=(), home="."):
     docs = find_passages(db, question, history)
     conversation = "\n".join(f"{t['role']}: {t['content'].split(SOURCES)[0][:1500]}" for t in history)
     prompt = PROMPT.format(
-        not_found=NOT_FOUND,
+        no_answer=NO_ANSWER,
         context="\n\n".join(d.page_content for d in docs),
         conversation=conversation or "(none)",
         question=question,
     )
     reply = ""
     for reply in generate(prompt):
-        yield reply
-    if NOT_FOUND in reply:
+        if not NO_ANSWER.startswith(reply[:len(NO_ANSWER)]):
+            yield reply
+    if NO_ANSWER in reply:
         note_unanswered(question, home)
+        yield reply.replace(NO_ANSWER, "").strip() or NOT_FOUND
     elif reply != DECLINED:
         yield f"{reply}\n\n{list_sources(docs)}"
 
