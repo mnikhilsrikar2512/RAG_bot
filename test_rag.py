@@ -1,3 +1,6 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +55,7 @@ def prompts(tmp_path, monkeypatch):
     sent = []
     llm = SimpleNamespace(invoke=lambda p: sent.append(p) or SimpleNamespace(content=" ok "))
     embeddings = DeterministicFakeEmbedding(size=8)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(rag, "get_llm", lambda: llm)
     monkeypatch.setattr(rag, "get_embeddings", lambda: embeddings)
     monkeypatch.setattr(ingest, "get_embeddings", lambda: embeddings)
@@ -112,7 +116,7 @@ def test_login(tmp_path, monkeypatch):
     assert accounts.check("ana", "a long password")
     assert not accounts.check("ana", "wrong password")
     assert not accounts.check("nobody", "a long password")
-    assert "a long password" not in (tmp_path / "users.json").read_text()
+    assert "a long password" not in (tmp_path / "data" / "users.json").read_text()
     for name, password in (("../ana", "a long password"), ("Ana", "a long password"), ("ben", "short")):
         with pytest.raises(ValueError):
             accounts.add_user(name, password)
@@ -189,3 +193,50 @@ def test_guessing_locks_the_login_for_a_while(ana, monkeypatch):
 def test_without_logins_nothing_is_limited(prompts):
     gradio_rag.chat("text?", [], SimpleNamespace(username=None))
     assert accounts.plan_of(None) is None
+
+
+@pytest.mark.parametrize("model, has_fallback", [("claude-opus-5-6", True), ("claude-haiku-5-5", False)])
+def test_api_key_switches_to_claude(prompts, tmp_path, monkeypatch, model, has_fallback):
+    """Goes through the real SDK, with the network replaced."""
+    replies = [
+        {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                                                {"type": "text", "text": "From Claude"}]},
+        {"stop_reason": "refusal", "content": []},
+        {"stop_reason": "max_tokens", "content": []},
+    ]
+    sent = []
+
+    class FakeClaude(BaseHTTPRequestHandler):
+        def do_POST(self):
+            sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": model,
+                               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1},
+                               **replies.pop(0)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), FakeClaude)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(rag, "ANSWER_MODEL", model)
+    rag.get_claude.cache_clear()
+    try:
+        ingest.add_document(write_pdf(tmp_path / "a.pdf", "Heaps are trees"))
+        assert rag.answer("heap?") == "From Claude\n\nSources: a.pdf (page 1)"
+        assert rag.answer("heap?") == rag.DECLINED
+        with pytest.raises(RuntimeError):
+            rag.answer("heap?")
+    finally:
+        rag.get_claude.cache_clear()
+        server.shutdown()
+        server.server_close()
+    assert prompts == []  # the local model was not used
+    assert sent[0]["model"] == model and "Heaps are trees" in sent[0]["messages"][0]["content"]
+    assert ("fallbacks" in sent[0]) == has_fallback

@@ -1,0 +1,24 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Add ANTHROPIC_API_KEY to .env}
+      ANSWER_MODEL: ${ANSWER_MODEL:-claude-opus-5-6}
+    volumes:
+      - app_data:/app/data
+
+  # Gets and renews the HTTPS certificate by itself
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${SITE_ADDRESS:?Add SITE_ADDRESS to .env} --to app:7860
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+
+volumes:
+  app_data:
+  caddy_data:

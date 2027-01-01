@@ -9,7 +9,7 @@ import sys
 import time
 from threading import Lock
 
-USERS_PATH = "users.json"
+USERS_PATH = os.path.join("data", "users.json")
 
 # What each plan allows. Change these to match what you sell.
 PLANS = {
@@ -33,6 +33,7 @@ def load_users():
 
 
 def save_users(users):
+    os.makedirs(os.path.dirname(USERS_PATH), exist_ok=True)
     temp = USERS_PATH + ".tmp"
     with open(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(users, f, indent=2)

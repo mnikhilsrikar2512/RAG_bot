@@ -5,7 +5,7 @@ import gradio as gr
 
 import accounts
 from ingest import add_document, list_documents, remove_document
-from rag import answer
+from rag import answer, uses_claude
 
 MAX_UPLOAD = "50mb"
 MAX_QUESTION = 2000
@@ -93,6 +93,9 @@ def remove(name, request: gr.Request):
 with gr.Blocks(title="RAG Bot") as demo:
     gr.Markdown("# 📚 Ask your documents")
 
+    if uses_claude():
+        gr.Markdown("Answers are written by Claude. Your question and the matching parts of your "
+                    "documents are sent to Anthropic for this.")
     plan_text = gr.Markdown()
 
     with gr.Row():
@@ -113,12 +116,12 @@ with gr.Blocks(title="RAG Bot") as demo:
     demo.load(show_documents, None, documents).then(show_plan, None, plan_view)
     upload_button.upload(upload, upload_button, documents).then(show_plan, None, plan_view)
     remove_button.click(remove, documents, documents).then(show_plan, None, plan_view)
-    msg.submit(chat, [msg, chatbot], [chatbot, msg]).then(show_plan, None, plan_view)
+    msg.submit(chat, [msg, chatbot], [chatbot, msg], concurrency_limit=10).then(show_plan, None, plan_view)
     password_button.click(change_password, [old_password, new_password], [old_password, new_password])
     clear.click(lambda: [], None, chatbot)
 
 if __name__ == "__main__":
     demo.launch(
-        auth=accounts.check if accounts.load_users() else None,
+        auth=accounts.check if accounts.load_users() or os.getenv("REQUIRE_LOGIN") else None,
         max_file_size=MAX_UPLOAD,
     )

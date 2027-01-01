@@ -1,12 +1,14 @@
 import os
 from functools import lru_cache
 
+import anthropic
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_ollama import ChatOllama
 
 DB_PATH = "vector_db"
 MODEL = os.getenv("OLLAMA_MODEL", "mistral")
+ANSWER_MODEL = os.getenv("ANSWER_MODEL", "claude-opus-5-6")
 
 FOLLOWUPS = {
     "elaborate", "elaborate it", "explain more",
@@ -14,6 +16,7 @@ FOLLOWUPS = {
 }
 
 NOT_FOUND = "I could not find this in the provided documents."
+DECLINED = "This question could not be answered. Please try asking it another way."
 
 PROMPT = """You answer questions about the user's documents.
 Answer strictly from the provided context.
@@ -54,6 +57,40 @@ def get_llm():
     return ChatOllama(model=MODEL, temperature=0)
 
 
+@lru_cache
+def get_claude():
+    return anthropic.Anthropic(timeout=120)
+
+
+def uses_claude():
+    return bool(os.getenv("ANTHROPIC_API_KEY"))
+
+
+def ask_claude(prompt):
+    extra = {}
+    if "haiku" not in ANSWER_MODEL:  # Haiku has no fallback model
+        # If a safety check wrongly declines a question, another model answers it
+        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+    response = get_claude().beta.messages.create(
+        model=ANSWER_MODEL,
+        max_tokens=8000,
+        output_config={"effort": "low"},  # short answers from a few passages need little thinking
+        messages=[{"role": "user", "content": prompt}],
+        **extra,
+    )
+    if response.stop_reason == "refusal":
+        return DECLINED
+    text = "".join(b.text for b in response.content if b.type == "text").strip()
+    if not text:
+        raise RuntimeError(f"Claude returned no text (stop reason: {response.stop_reason})")
+    return text
+
+
+def generate(prompt):
+    """Uses Claude when an API key is set, and otherwise the local Ollama model."""
+    return ask_claude(prompt) if uses_claude() else get_llm().invoke(prompt).content.strip()
+
+
 def resolve_question(message, past_questions):
     """Turn a follow-up such as "elaborate" into a question about the last real one."""
     if message.lower().strip() in FOLLOWUPS:
@@ -82,7 +119,7 @@ def answer(message, past_questions=(), home="."):
     docs = db.similarity_search(question, k=4)
     context = "\n\n".join(d.page_content for d in docs)
     prompt = PROMPT.format(not_found=NOT_FOUND, context=context, question=question)
-    reply = get_llm().invoke(prompt).content.strip()
-    if NOT_FOUND in reply:
+    reply = generate(prompt)
+    if NOT_FOUND in reply or reply == DECLINED:
         return reply
     return f"{reply}\n\n{list_sources(docs)}"
