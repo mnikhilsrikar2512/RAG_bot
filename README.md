@@ -2,6 +2,8 @@
 
 A chatbot that answers questions from your own documents and names the files and pages it used. Use it alone on your computer, or run it on a server where each customer has a login, private documents and a chat page for their own website.
 
+![The web chat answering questions in English and Hindi about a cafe handbook](images/chat.png)
+
 ## Features
 
 - **Reads your files:** PDF, Word, text, Markdown and CSV, added and removed in the web chat (up to 50 MB each)
@@ -74,6 +76,8 @@ There is no online payment, sign-up or password reset by email yet.
 
 A logged-in customer opens "Chat page for your website" to get a secret address and the code for their site. It is off until they turn it on.
 
+<img src="images/website-chat.png" alt="The chat page visitors see" width="420">
+
 - Visitors need no login, and can ask up to 30 questions an hour each (`MAX_PER_HOUR` in `share.py`).
 - Their questions count towards the customer's plan.
 - Answers can include text from **any** of that customer's documents, so they should only upload what visitors may read.
@@ -107,8 +111,8 @@ pip install pytest
 python -m pytest
 ```
 
-## Sample documents
+## Sample document
 
-The PDFs in `docs/` are other authors' course material, for trying the app only. *Introduction to Theoretical Computer Science* (Boaz Barak) and *Programming in Standard ML* (Robert Harper) are licensed for non-commercial use, and no licence was found in the other three. Do not use them in a paid product. The Docker version leaves them out.
+`docs/sunrise-cafe-handbook.md` is about a made-up cafe, so you can try the app at once. Ask "How much is the Gold plan?" or "गोल्ड प्लान कितने का है?".
 
 This repo replaces [Educational_RAG](https://github.com/mnikhilsrikar2512/Educational_RAG), which is archived.
